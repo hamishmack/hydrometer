@@ -12,6 +12,7 @@ import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Time (getCurrentTime)
 import Network.HTTP.Client (defaultManagerSettings, managerConnCount, newManager)
 import Network.HTTP.Client.TLS (newTlsManager)
 import Network.Wai.Handler.Warp qualified as Warp
@@ -19,7 +20,7 @@ import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.IO (hPutStrLn, stderr)
 
-import Hydrometer.Server.Blockers (evalBlockers, newBlockerEnv)
+import Hydrometer.Server.Blockers (evalBlockers, newBlockerEnv, runWaitingAlerts, waitingAlerts)
 import Hydrometer.Server.CacheHealth (runCacheMonitor)
 import Hydrometer.Server.Config
 import Hydrometer.Server.Db
@@ -42,6 +43,7 @@ usage = unlines
   , "  mcp                   Model Context Protocol server on stdio (for AI agents)"
   , "  query SQL             run read-only SQL and print {columns, rows} as JSON"
   , "  blockers EVAL_ID      what an evaluation's unfinished builds wait on, as JSON"
+  , "  waiting-alerts        the alerts for runnable steps no builder takes, as JSON"
   , "  graph EVAL_ID         an evaluation's steps and their dependencies, as JSON"
   , "  substitutions EVAL_ID  where an evaluation's substituted steps came from, as JSON"
   , "  log-patterns SINCE UNIT...  errors and warnings in the units' journal since SINCE (e.g. -1h)"
@@ -92,6 +94,7 @@ run cmd cfg rest = case (cmd, rest) of
         -- EvalProgress's progress lines, always: without them it finds none.
       , runIfdScanner d ]
       ++ [ runQueuePoller d mgr qr queue | Just qr <- [queueRunner cfg] ]
+      ++ [ runWaitingAlerts benv queue | Just _ <- [queueRunner cfg] ]
       ++ [ runAgentPoller d mgr pollSec agentStates a | a <- agents cfg ]
       ++ [ runCacheMonitor d tlsMgr u cacheState | Just u <- [cacheUrl cfg] ]
       ++ [ runLogScanner d us | Just us@(_ : _) <- [logUnits cfg] ]
@@ -111,6 +114,12 @@ run cmd cfg rest = case (cmd, rest) of
     qs <- maybe (pure emptyQueueState) (fetchQueueState mgr) (queueRunner cfg)
     benv <- newBlockerEnv
     r <- withConn d (\c -> evalBlockers benv c qs i)
+    BLC.putStrLn (A.encode r)
+  ("waiting-alerts", []) -> do
+    mgr <- newManager defaultManagerSettings
+    qs <- maybe (pure emptyQueueState) (fetchQueueState mgr) (queueRunner cfg)
+    benv <- newBlockerEnv
+    r <- waitingAlerts benv qs =<< getCurrentTime
     BLC.putStrLn (A.encode r)
   ("graph", [eid]) | [(i, "")] <- reads eid -> do
     d <- openDb (fromMaybe (db cfg) (readOnlyDb cfg)) 1

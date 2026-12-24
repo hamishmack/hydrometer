@@ -12,12 +12,16 @@ module Hydrometer.Server.Blockers
   , newBlockerEnv
   , evalBlockers
   , waitingAlerts
+  , currentWaitingAlerts
+  , runWaitingAlerts
   , whyNotDispatched
   ) where
 
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar
 import Control.Concurrent.STM
-import Control.Monad (forM)
+import Control.Exception (SomeException, evaluate, try)
+import Control.Monad (forM, forM_, forever)
 import Data.IORef
 import Data.Int (Int64)
 import Data.List (sortOn)
@@ -33,6 +37,7 @@ import Data.Time (UTCTime, getCurrentTime, diffUTCTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Database.PostgreSQL.Simple (Connection, Only (..), query)
 import Numeric (showFFloat)
+import System.IO (hPutStrLn, stderr)
 
 import Hydrometer.Api
 import Hydrometer.Server.Drv
@@ -46,10 +51,12 @@ data BlockerEnv = BlockerEnv
   , beResults  :: TVar (Map Int (UTCTime, EvalBlockers))
   , beLock     :: MVar ()
     -- ^ One dependency walk at a time.
+  , beWaiting  :: TVar [Alert]
+    -- ^ 'waitingAlerts' as 'runWaitingAlerts' last computed them.
   }
 
 newBlockerEnv :: IO BlockerEnv
-newBlockerEnv = BlockerEnv <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newMVar ()
+newBlockerEnv = BlockerEnv <$> newTVarIO M.empty <*> newTVarIO M.empty <*> newMVar () <*> newTVarIO []
 
 stepFeatures :: BlockerEnv -> Text -> IO (Maybe (Text, [Text]))
 stepFeatures env drv = do
@@ -57,10 +64,9 @@ stepFeatures env drv = do
   cached <- M.lookup key <$> readTVarIO (beFeatures env)
   case cached of
     Just x -> pure (Just x)
-    Nothing -> readDrv drv >>= \case
+    Nothing -> readDrvFeatures drv >>= \case
       Nothing -> pure Nothing
-      Just d -> do
-        let x = (dSystem d, dFeatures d)
+      Just x -> do
         atomically $ modifyTVar' (beFeatures env) $ \m ->
           M.insert key x (if M.size m > 50000 then M.empty else m)
         pure (Just x)
@@ -122,6 +128,27 @@ hostList known hs = T.intercalate ", " (concatMap one (M.toList (byPrefix hs)))
 
 toMs :: UTCTime -> Int64
 toMs t = round (utcTimeToPOSIXSeconds t * 1000)
+
+-- | The waiting-step alerts 'runWaitingAlerts' last computed.
+currentWaitingAlerts :: BlockerEnv -> IO [Alert]
+currentWaitingAlerts env = readTVarIO (beWaiting env)
+
+-- | Recompute 'waitingAlerts' from the queue runner's latest state every 30
+-- seconds.  Requests read the result ('currentWaitingAlerts'): computing it
+-- needs the features of every waiting step, thousands of .drv files on a
+-- big queue, and doing that per request (the page polls every 5 seconds,
+-- once per open tab) once ran the server out of memory.
+runWaitingAlerts :: BlockerEnv -> TVar QueueState -> IO ()
+runWaitingAlerts env queueVar = forever $ do
+  r <- try $ do
+    qs <- readTVarIO queueVar
+    as <- waitingAlerts env qs =<< getCurrentTime
+    forM_ as evaluate
+    atomically (writeTVar (beWaiting env) as)
+  case r of
+    Right () -> pure ()
+    Left e -> hPutStrLn stderr ("waiting alerts: " <> show (e :: SomeException))
+  threadDelay 30000000
 
 -- | Alerts for runnable steps that have waited for a machine: grouped by
 -- why no builder takes them.  Steps that some builder with capacity could
