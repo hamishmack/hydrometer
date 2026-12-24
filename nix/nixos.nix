@@ -129,7 +129,12 @@ in {
           RestartSec = 10;
           # The collector is light; never let it compete with hydra.
           Nice = 10;
-          MemoryMax = "1G";
+          # Headroom for an evaluation's blockers walk, which reads up to
+          # 400,000 .drv files.  At 1G, a 5,000-step queue had it OOM-killed
+          # in a restart loop (the waiting-step alerts parsed every waiting
+          # .drv on each request; they now take about 120 MB, computed in the
+          # background).
+          MemoryMax = "2G";
         };
       };
 

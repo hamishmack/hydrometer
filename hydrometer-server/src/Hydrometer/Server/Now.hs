@@ -17,7 +17,7 @@ import Data.Time (getCurrentTime)
 import Database.PostgreSQL.Simple (Connection)
 
 import Hydrometer.Api
-import Hydrometer.Server.Blockers (BlockerEnv, waitingAlerts)
+import Hydrometer.Server.Blockers (BlockerEnv, currentWaitingAlerts)
 import Hydrometer.Server.Db (epochMs)
 import Hydrometer.Server.EvalIfd (ifdAlerts, ifdNow)
 import Hydrometer.Server.EvalProgress (EvalProgress (..), evalProgress)
@@ -57,7 +57,7 @@ buildNow c agentsVar queueVar benv cacheVar evalSlots = do
   pending <- pendingEvals c
   cache <- readTVarIO cacheVar
   logs <- recentLogPatterns c
-  waitAlerts <- waitingAlerts benv qs =<< getCurrentTime
+  waitAlerts <- currentWaitingAlerts benv
   gcHolders <- gcLockHolders
   lastFinish <- lastStepFinish c
   let qrByName = M.fromList [ (qmName m, m) | m <- qsMachines qs ]

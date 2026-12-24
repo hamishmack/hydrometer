@@ -9,6 +9,7 @@ import Data.Time (UTCTime, addUTCTime)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import System.Exit (exitFailure)
 
+import Hydrometer.Server.Drv (drvFeatures)
 import Hydrometer.Server.EvalIfd
 
 main :: IO ()
@@ -121,6 +122,19 @@ main = do
         , (700, "IFD start pid=2 n=1 drvs=/nix/store/r65v6v8nc38fa6lpki080qzd9ppspmwb-ifd-gen.drv^out at «unknown»")
         , (760, "IFD #1: pid=2 /nix/store/r65v6v8nc38fa6lpki080qzd9ppspmwb-ifd-gen.drv^out [built] 60000ms at «unknown»") ]
   check "a crashed worker is not counted" 60000 (acAllWaitingMs (snd (applyTraces emptySnap quiet)))
+
+  -- drvFeatures: the system and requiredSystemFeatures, from the plain env
+  -- or from __json's top level, skipping everything else.
+  check "drv features, plain env"
+    (Just ("x86_64-linux", ["big-parallel", "kvm"]))
+    (drvFeatures "Derive([(\"out\",\"/nix/store/a-x\",\"\",\"\")],[(\"/nix/store/b-y.drv\",[\"out\"])],[\"/nix/store/c-s\"],\"x86_64-linux\",\"/bin/sh\",[\"-c\",\"echo \\\"hi\\\"\"],[(\"name\",\"x\"),(\"requiredSystemFeatures\",\"big-parallel kvm\")])")
+  check "drv features, structured attrs"
+    (Just ("aarch64-darwin", ["benchmark"]))
+    (drvFeatures "Derive([(\"out\",\"\",\"r:sha256\",\"\")],[],[],\"aarch64-darwin\",\"/bin/sh\",[],[(\"__json\",\"{\\\"a\\\":{\\\"requiredSystemFeatures\\\":[\\\"nested\\\"]},\\\"b\\\":\\\"x\\\\\\\"}[\\\",\\\"requiredSystemFeatures\\\":[\\\"benchmark\\\"],\\\"z\\\":[1,{\\\"y\\\":null}]}\"),(\"out\",\"x\")])")
+  check "drv features, DrvWithVersion, none"
+    (Just ("x86_64-linux", []))
+    (drvFeatures "DrvWithVersion(\"xp-dyn-drv\",[],[],[],\"x86_64-linux\",\"/bin/sh\",[],[(\"name\",\"x\")])")
+  check "drv features, not a derivation" Nothing (drvFeatures "{}")
 
   n <- readIORef failures
   if n == 0 then putStrLn "all tests passed" else putStrLn (show n <> " failures") >> exitFailure
